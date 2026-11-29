@@ -87,6 +87,58 @@ class Fleet(unittest.TestCase):
         self.assertEqual(len(plans),2)
         self.assertTrue(all(x[2]['ram_bytes'] is None and x[2]['disk_bytes']==vps.GIB for x in plans))
 
+    def test_oversized_plan_is_rejected_before_planning_or_submission(self):
+        request = {**self.request, 'argv': ['x' * 65536]}
+        with self.assertRaisesRegex(ValueError, '64 KiB'):
+            vps.select_server(request)
+        self.assertEqual(self.calls, [])
+
+    def test_run_metadata_cannot_turn_an_unsent_request_into_an_uncertain_job(self):
+        selected = vps.select_server(self.request)
+        selected['state']['capabilities']['input_completion'] = True
+        request = {**self.request, 'argv': ['']}
+        request['argv'][0] = 'x' * (65536 - len(vps.request_line(request)))
+        selected['request'] = request
+        with patch.object(vps.error_journal, 'record') as journal, \
+                self.assertRaisesRegex(ValueError, '64 KiB'):
+            vps.run_selected(selected, None)
+        journal.assert_not_called()
+        self.assertFalse(any(op == 'run' for _, op, _ in self.calls))
+
+    def test_planning_refusals_are_distinct_from_resource_admission(self):
+        for value in self.states.values():
+            value['scope'] = {'id': 'member'}
+        for rc, answer in [(1, {'ok': False, 'error': 'invalid request'}),
+                           (1, {'ok': False, 'error': 'x' * 2048}),
+                           (0, {'ok': True}), (0, {'admission': {}}),
+                           (0, {'admission': {'allowed': 'true'}})]:
+            def transport(host, operation, request=None, **kwargs):
+                if operation == 'plan':
+                    return rc, json.dumps(answer).encode()
+                return self.transport(host, operation, request, **kwargs)
+            with self.subTest(rc=rc), patch.object(vps, 'transport', side_effect=transport), \
+                    self.assertRaises(vps.RoutingError) as error:
+                vps.select_server(self.request)
+            details = json.loads(str(error.exception).split(': ', 1)[1])
+            self.assertTrue(all(row['reason'] == 'planning_refused' for row in details))
+            self.assertTrue(all(row['error'] == answer.get('error', 'missing admission decision')[:1024] for row in details))
+        request = {**self.request, 'ram_bytes': 4 * vps.GIB}
+        with self.assertRaises(vps.RoutingError) as error:
+            vps.select_server(request)
+        details = json.loads(str(error.exception).split(': ', 1)[1])
+        self.assertTrue(all(row['reason'] == 'resources' and row['admission']['allowed'] is False for row in details))
+
+    def test_planning_identity_change_never_authorizes_a_run(self):
+        def transport(host, operation, request=None, **kwargs):
+            if operation == 'plan':
+                return 0, json.dumps({'scope': {'id': 'other'}, 'admission': {'allowed': True}}).encode()
+            return self.transport(host, operation, request, **kwargs)
+        with patch.object(vps, 'transport', side_effect=transport), self.assertRaises(vps.RoutingError) as error:
+            vps.select_server(self.request)
+        details = json.loads(str(error.exception).split(': ', 1)[1])
+        self.assertTrue(all(row['reason'] == 'planning_identity_changed' for row in details))
+        self.assertFalse(any(op == 'run' for _, op, _ in self.calls))
+
     def test_project_recipes_require_updated_workers_and_prefer_existing_sources(self):
         request = {**self.request, 'recipe_run': True,
                    'project_task': {'id': 'demo', 'revision': 'f' * 64, 'upload': False}}

@@ -17,6 +17,21 @@ from scripts.checks import ssh_frontends
 
 
 class ClientConfigurationTests(unittest.TestCase):
+    def test_request_limit_counts_the_encoded_line_before_starting_ssh(self):
+        request = {'argv': ['']}
+        padding = 65536 - len(json.dumps(request).encode()) - 1
+        request['argv'][0] = 'x' * padding
+        encoded = vps.request_line(request)
+        self.assertEqual(len(encoded), 65536)
+        self.assertTrue(encoded.endswith(b'\n'))
+        self.assertEqual(json.loads(encoded), request)
+        for text in ('x' * (padding + 1), '\u00e9' * 11000):
+            with self.subTest(unicode=text.startswith('\u00e9')), \
+                    patch.object(vps.subprocess, 'Popen') as start, \
+                    self.assertRaisesRegex(ValueError, '64 KiB.*source files'):
+                vps.transport('worker', 'plan', {'argv': [text]})
+            start.assert_not_called()
+
     def test_result_previews_ignore_mac_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
