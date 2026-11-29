@@ -116,13 +116,15 @@ def connection_dir(identifier):
 
 
 def ssh_options(alias):
+    # Shared masters couple the lifetime and channel limit of unrelated agents.
+    options = ['-o', 'ControlMaster=no', '-o', 'ControlPath=none']
     matches = [row for row in connections() if row['ssh_host'] == alias and row['managed']]
     if not matches:
-        return []
+        return options
     path = connection_dir(matches[0]['id']) / 'ssh.conf'
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 8192:
         raise ValueError('managed SSH configuration is missing or invalid')
-    return ['-F', str(path)]
+    return [*options, '-F', str(path)]
 
 
 def save_connection(value):

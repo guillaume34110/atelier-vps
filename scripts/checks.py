@@ -426,7 +426,9 @@ def main():
         print('Persistent project version survives release and isolates concurrent jobs: passed', flush=True)
         slow = subprocess.Popen(['docker', 'exec', '-i', '--user', '10001:10001', name, *WORKER_EXEC, 'run'],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        body = payload(['true'], files={'large.txt': 'x' * 128 * 1024}, agent='CI · sources en cours', ram_bytes=128 * 1024**2)
+        # The gated upload includes several authenticated remote Docker round trips.
+        body = payload(['true'], files={'large.txt': 'x' * 128 * 1024}, agent='CI · sources en cours',
+                       ram_bytes=128 * 1024**2, timeout=120)
         waiter = None
         try:
             slow.stdin.write(body[:10240]); slow.stdin.flush()

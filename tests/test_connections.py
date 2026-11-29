@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -57,9 +58,26 @@ class Connections(unittest.TestCase):
         with self.assertRaises(ValueError): config.ssh_options(row['ssh_host'])
         directory=config.connection_dir('paris');directory.mkdir(parents=True)
         path=directory/'ssh.conf';path.write_text('Host atelier-paris\n')
-        self.assertEqual(config.ssh_options(row['ssh_host']), ['-F', str(path)])
+        self.assertEqual(config.ssh_options(row['ssh_host'])[-2:], ['-F', str(path)])
         path.unlink(); path.symlink_to(self.root/'config.json')
         with self.assertRaises(ValueError): config.ssh_options(row['ssh_host'])
+
+    def test_ssh_connections_ignore_inherited_masters_without_changing_identity(self):
+        row = config.save_connection({**self.row(), 'managed': True})
+        directory = config.connection_dir('paris'); directory.mkdir(parents=True)
+        path = directory / 'ssh.conf'
+        path.write_text('Host *\n  HostName example.invalid\n  User fixture-user\n'
+                        '  ControlMaster auto\n  ControlPersist 60\n  ControlPath ' + str(directory / 'master') + '\n')
+        for alias in [row['ssh_host'], 'unmanaged-worker']:
+            extra = [] if alias == row['ssh_host'] else ['-F', str(path)]
+            result = subprocess.run(['ssh', *config.ssh_options(alias), *extra, '-G', alias],
+                                    capture_output=True, text=True, check=True, timeout=10)
+            values = dict(line.split(None, 1) for line in result.stdout.splitlines())
+            self.assertIn(values['controlmaster'], {'false', 'no'})
+            self.assertEqual(values.get('controlpath', 'none'), 'none')
+            self.assertEqual(values['hostname'], 'example.invalid')
+            self.assertEqual(values['user'], 'fixture-user')
+        self.assertIn('ControlMaster auto', path.read_text())
 
     def test_unknown_profiles_and_duplicate_registry_ids_fail_closed(self):
         config.save_connection(self.row())

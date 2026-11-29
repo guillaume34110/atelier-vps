@@ -157,8 +157,16 @@ def ram_bytes(value, state):
     return math.ceil(number * GIB)
 
 
+def request_line(request):
+    data = json.dumps(request).encode() + b"\n"
+    if len(data) > 65536:
+        raise ValueError('request exceeds the 64 KiB gateway limit; put long code or data in source files instead of inline arguments')
+    return data
+
+
 def transport(host, operation, request=None, payload=None, output=None, source=None, timeout=3700):
     client_config.valid_alias(host)
+    encoded = request_line(request) if request is not None else None
     command = ["ssh", *client_config.ssh_options(host), "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
                "-o", "ServerAliveCountMax=3", host, operation]
     if shutil.which('rtk'):
@@ -171,8 +179,8 @@ def transport(host, operation, request=None, payload=None, output=None, source=N
         def send():
             try:
                 with stream:
-                    if request is not None:
-                        stream.write(json.dumps(request).encode() + b"\n")
+                    if encoded is not None:
+                        stream.write(encoded)
                     if payload:
                         with payload.open('rb') as src:
                             shutil.copyfileobj(src, stream, 65536)
@@ -369,6 +377,7 @@ def cleanup_caches(server=None):
 def select_server(request, server=None, arch='any'):
     if arch not in {'aarch64','x86_64','any'}:
         raise ValueError('architecture must be aarch64, x86_64 or any')
+    request_line(request)
     candidates = []
     diagnostics = []
     for row in server_states(server):
@@ -395,15 +404,23 @@ def select_server(request, server=None, arch='any'):
         needed = dict(request)
         if needed.get('ram_bytes') is None and not state.get('capabilities',{}).get('ram_profiles'):
             needed['ram_bytes'] = GIB
+            request_line(needed)
         if state.get('capabilities',{}).get('planning'):
             try:
                 rc, plan = json_request(row['ssh_host'], 'plan', needed, timeout=45)
-                if plan.get('scope',{}).get('id','owner') != state.get('scope',{}).get('id','owner'):
-                    raise ValueError('planning identity changed')
             except (RuntimeError,ValueError,OSError,TimeoutError):
                 diagnostics.append({'server':row['id'],'reason':'planning_unavailable'})
                 continue
-            if rc or plan.get('admission',{}).get('allowed') is not True:
+            admission = plan.get('admission')
+            if (rc or plan.get('ok') is False or not isinstance(admission, dict)
+                    or type(admission.get('allowed')) is not bool):
+                diagnostics.append({'server':row['id'], 'reason':'planning_refused',
+                                    'error':str(plan.get('error') or 'missing admission decision')[:1024]})
+                continue
+            if plan.get('scope',{}).get('id','owner') != state.get('scope',{}).get('id','owner'):
+                diagnostics.append({'server':row['id'], 'reason':'planning_identity_changed'})
+                continue
+            if admission['allowed'] is not True:
                 diagnostics.append({'server':row['id'],'reason':'resources','admission':plan.get('admission')})
                 continue
             row['plan'] = plan
@@ -445,6 +462,7 @@ def run_selected(selected, source):
     request = dict(selected['request'])
     if selected['state'].get('capabilities', {}).get('input_completion'):
         request.update(id=uuid.uuid4().hex, source_complete=True)
+    request_line(request)
     try:
         rc, result = json_request(selected['ssh_host'], 'run', request, source=source, timeout=3700)
     except (TimeoutError, OSError, RuntimeError, ValueError) as exc:
