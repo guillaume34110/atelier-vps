@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ class Enrollment(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.root = Path(temp.name); self.principal = 'avpi-' + 'a' * 24
+        self.volume = SimpleNamespace(f_blocks=1000, f_frsize=4096, f_bavail=200)
         self.policy = {'mode': 'opportunistic', 'pool': {'cpus': 4, 'ram_bytes': 5 * 2**30, 'disk_bytes': 20 * 2**30, 'slots': 4},
                        'users': [{'id': 'owner', 'cpu_percent': 100, 'ram_percent': 100, 'disk_percent': 100, 'slots': 4}]}
         self.state = {'policy': self.policy, 'owner_public_key': key('a'),
@@ -28,6 +30,7 @@ class Enrollment(unittest.TestCase):
         for name, value in [('state.json', self.state), (self.principal + '.json', self.record)]:
             (self.root / name).write_text(json.dumps(value))
         patches = [patch.object(invites, 'ROOT', self.root), patch.object(invites, 'DEVICES', self.root / 'devices.json'),
+                   patch.object(invites.os, 'statvfs', return_value=self.volume),
                    patch.object(invites, 'server_identity', return_value='a' * 64), patch.object(invites, 'verify_principal'),
                    patch.object(settings, 'STATE', self.root / 'state.json'), patch.object(settings, 'PENDING', self.root / 'pending.json'),
                    patch.object(settings, 'read', side_effect=lambda p: json.loads(p.read_text())),
@@ -45,6 +48,16 @@ class Enrollment(unittest.TestCase):
         self.command.assert_called_once_with(['usermod', '--lock', self.principal])
         for pub in [key('b'), key('c')]:
             with self.assertRaises(PermissionError): invites.enroll(self.principal, pub)
+
+    def test_enrollment_requires_space_above_the_system_reserve(self):
+        self.volume.f_bavail = 115
+        with self.assertRaisesRegex(ValueError, 'system disk reserve'):
+            invites.enroll(self.principal, key('b'))
+        self.identity.assert_not_called()
+        self.command.assert_not_called()
+        self.assertEqual(json.loads((self.root / (self.principal + '.json')).read_text()), self.record)
+        self.volume.f_bavail = 116
+        self.assertTrue(invites.enroll(self.principal, key('b'))['enrolled'])
 
     def test_expiration_revision_disabled_member_and_pending_update_refuse_access(self):
         variants = [{'expires': 1}, {'revision': 'c' * 64}, {'public_key': key('c')}]
