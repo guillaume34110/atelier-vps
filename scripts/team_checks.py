@@ -88,16 +88,26 @@ probe=m/'probe';probe.mkdir();probe.chmod(0)
             hello_length = int.from_bytes(read_exact(relay.stdout, 4), 'big')
             assert 1 <= hello_length <= 1024
             assert json.loads(read_exact(relay.stdout, hello_length)) == {'scope': 'alice', 'server_id': None}
-            assert json.loads(execute(names[0], 'status'))['mac']['available'] is True
-            assert json.loads(execute(names[1], 'status'))['mac'] is None
-            check_socket = "from pathlib import Path; assert not Path('/workspace/.mac-relay/worker.sock').exists()"
-            command(['docker', 'exec', '--user', '10001:10001', names[1], 'python3', '-c', check_socket])
+            # Keep status probes in one SSH call inside the relay's 45-second idle window.
+            privacy = json.loads(host(f'''
+import json,subprocess
+worker={WORKER_EXEC!r};names={names!r}
+states=[json.loads(subprocess.check_output(
+    ['docker','exec','--user','10001:10001',name,*worker,'status'],timeout=20)) for name in names]
+subprocess.run(['docker','exec','--user','10001:10001',names[1],'python3','-c',
+    "from pathlib import Path; assert not Path('/workspace/.mac-relay/worker.sock').exists()"],
+    check=True,timeout=20)
+print(json.dumps([state['mac'] for state in states]))
+'''))
+            assert privacy[0]['available'] is True
+            assert privacy[1] is None
             peer = subprocess.Popen(['docker', 'exec', '--user', '10001:10001', names[0], 'python3', '-c',
                 "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(10); "
                 "s.connect('/workspace/.mac-relay/worker.sock'); s.sendall(b'hello'); "
                 "d=b''\nwhile len(d)<5: d+=s.recv(5-len(d))\nassert d==b'world'"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            assert read_exact(relay.stdout, 1) == b'J'
+            ready = read_exact(relay.stdout, 1)
+            assert ready == b'J', ready
             assert read_exact(relay.stdout, 5) == b'hello'
             relay.stdin.write(b'world'); relay.stdin.flush()
             _, error = peer.communicate(timeout=15)
