@@ -23,10 +23,11 @@ import vps
 import worker
 
 
-def png():
+def png(color=2):
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\x00\x12\x34\x56')) + chunk(b'IEND', b'')
+    row = b'\x00\x12' if color == 0 else b'\x00\x12\x34\x56'
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, color, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(row)) + chunk(b'IEND', b'')
 
 
 class Journal(unittest.TestCase):
@@ -55,24 +56,38 @@ class Journal(unittest.TestCase):
 
 
 class Preview(unittest.IsolatedAsyncioTestCase):
+    def test_fetch_suggests_only_preview_compatible_pngs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'a-grayscale.png').write_bytes(png(color=0))
+            (root / 'b-text.png').write_text('not PNG data')
+            (root / '._plot.png').write_bytes(png())
+            plot = root / 'plot.png'
+            plot.write_bytes(png())
+            summary = vps.fetched_summary(root, 4)
+            self.assertEqual(summary['preview_images'], [str(plot)])
+            self.assertEqual(summary['verified_files'], 4)
+            self.assertEqual((root / 'a-grayscale.png').read_bytes(), png(color=0))
+
     async def test_real_protocol_delivers_png_and_reports_bad_paths_as_text_only(self):
         with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as logs, patch.dict(os.environ, {'ATELIER_VPS_ERROR_DIR': logs}):
             root = Path(temp); image = root / 'good.png'; image.write_bytes(png())
             bad = root / 'bad.png'; bad.write_bytes(png()[:-4] + b'bad!')
+            (root / 'grayscale.png').write_bytes(png(color=0))
             link = root / 'linked.png'; link.symlink_to(image)
             async with Client(mcp_server.server) as client:
                 result = await client.call_tool('vps_preview', {'project': temp, 'path': 'good.png'})
                 self.assertFalse(result.is_error)
                 self.assertEqual([x.type for x in result.content], ['image'])
                 self.assertEqual(base64.b64decode(result.content[0].data), png())
-                for name in ['missing.png', 'bad.png', 'linked.png', '../outside.png', '.ssh/key.png']:
+                for name in ['missing.png', 'bad.png', 'grayscale.png', 'linked.png', '../outside.png', '.ssh/key.png']:
                     result = await client.call_tool('vps_preview', {'project': temp, 'path': name})
                     self.assertFalse(result.is_error)
                     self.assertEqual([x.type for x in result.content], ['text'])
                     self.assertFalse(result.structured_content['ok'])
                     self.assertTrue(result.structured_content['diagnostic_id'])
                 errors = await client.call_tool('vps_errors')
-                self.assertEqual(errors.structured_content['count'], 5)
+                self.assertEqual(errors.structured_content['count'], 6)
 
 
 class Streaming(unittest.TestCase):

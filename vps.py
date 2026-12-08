@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -625,16 +626,41 @@ def fetch_plan(host, ident, paths):
     return value
 
 
+PNG_PREVIEW_MAX_BYTES = 8 * 1024**2
+
+
+def png_preview_header(stream):
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 33 <= info.st_size <= PNG_PREVIEW_MAX_BYTES:
+        raise ValueError('preview requires a regular PNG of at most 8 MiB')
+    header = stream.read(33)
+    if len(header) != 33 or header[:8] != b'\x89PNG\r\n\x1a\n' or header[8:16] != b'\x00\x00\x00\x0dIHDR':
+        raise ValueError('preview requires a valid PNG, not an error placeholder')
+    width, height, depth, color, compression, filtering, interlace = struct.unpack('>IIBBBBB', header[16:29])
+    if not (0 < width <= 4096 and 0 < height <= 4096 and depth == 8 and color in (2, 6)
+            and compression == filtering == interlace == 0):
+        raise ValueError('preview supports noninterlaced 8-bit RGB/RGBA PNG up to 4096x4096')
+    return header, width, height, color
+
+
 def fetched_summary(destination, count):
     images = []
     for file in sorted(destination.rglob('*.png')):
-        if file.is_file() and not file.is_symlink() and not file.name.startswith('._'):
-            images.append(str(file))
-            if len(images) == 8:
-                break
+        if file.name.startswith('._') or file.is_symlink() or not file.is_file():
+            continue
+        try:
+            with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                png_preview_header(stream)
+        except (OSError, ValueError):
+            continue
+        images.append(str(file))
+        if len(images) == 8:
+            break
     return {'verified_files': count, 'directory': str(destination), 'released': False,
             'preview_images': images,
-            'preview_instruction': 'Use vps_preview(project, path) for these existing PNGs. If viewing fails, report its text once; do not reopen error images or guess another path.'}
+            'preview_instruction': (
+                'Use vps_preview(project, path) with these compatible candidates. If validation fails, report its text once and stop viewing that file.'
+                if images else 'No compatible PNG preview in these fetched results. The verified files remain available.')}
 
 
 def receiving_disk_bytes(budget, directory):
