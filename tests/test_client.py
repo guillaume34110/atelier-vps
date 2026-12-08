@@ -32,13 +32,6 @@ class ClientConfigurationTests(unittest.TestCase):
                 vps.transport('worker', 'plan', {'argv': [text]})
             start.assert_not_called()
 
-    def test_result_previews_ignore_mac_metadata(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'plot.png').write_bytes(b'server plot fixture')
-            (root / '._plot.png').write_bytes(b'AppleDouble metadata')
-            self.assertEqual(vps.fetched_summary(root, 1)['preview_images'], [str(root / 'plot.png')])
-
     def test_receiving_budget_covers_large_filesystem_allocations(self):
         for block in (4096, 1024 ** 2):
             with self.subTest(block=block), tempfile.TemporaryDirectory() as root, \

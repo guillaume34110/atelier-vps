@@ -1,8 +1,6 @@
 """Deliver only verified PNG data, never an image representing an error."""
 import os
 from pathlib import Path
-import stat
-import struct
 import zlib
 
 import vps
@@ -23,20 +21,14 @@ def png(project, path):
         for part in parts[:-1]:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd); fd = child
-        source = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        source = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(source, 'rb') as f:
-            info = os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 33 <= info.st_size <= 8 * 1024**2:
-                raise ValueError('preview requires a regular PNG of at most 8 MiB')
-            data = f.read(8 * 1024**2 + 1)
+            header, width, height, color = vps.png_preview_header(f)
+            data = header + f.read(vps.PNG_PREVIEW_MAX_BYTES + 1 - len(header))
     finally:
         os.close(fd)
-    if data[:8] != b'\x89PNG\r\n\x1a\n' or data[12:16] != b'IHDR':
-        raise ValueError('preview requires a valid PNG, not an error placeholder')
-    width, height, depth, color, compression, filtering, interlace = struct.unpack('>IIBBBBB', data[16:29])
-    if not (0 < width <= 4096 and 0 < height <= 4096 and depth == 8 and color in (2, 6)
-            and compression == filtering == interlace == 0):
-        raise ValueError('preview supports noninterlaced 8-bit RGB/RGBA PNG up to 4096x4096')
+    if len(data) > vps.PNG_PREVIEW_MAX_BYTES:
+        raise ValueError('preview requires a regular PNG of at most 8 MiB')
     offset, compressed, ended = 8, bytearray(), False
     while offset + 12 <= len(data):
         size = int.from_bytes(data[offset:offset + 4], 'big')
