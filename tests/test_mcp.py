@@ -165,27 +165,32 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             submit.assert_not_called()
 
     async def test_fetch_over_local_limit_reports_budget_before_starting_the_guard(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            helper = root / '.local/bin/workspace-budget.py'
-            helper.parent.mkdir(parents=True)
-            helper.touch()
-            job = 'test:' + 'a' * 32
-            with patch.object(mcp_server.Path, 'home', return_value=root), \
-                    patch.object(mcp_server.vps, 'job_target', return_value=({'id': 'test', 'ssh_host': 'test-worker'}, 'a' * 32)), \
-                    patch.object(mcp_server.vps, 'fetch_plan', return_value={'files': 1, 'directories': 0, 'disk_bytes': 5 * 1024**3}), \
-                    patch.object(mcp_server.vps.os, 'statvfs', return_value=SimpleNamespace(f_bsize=4096)), \
-                    patch.object(mcp_server.subprocess, 'run') as transfer:
-                async with Client(mcp_server.server) as client:
-                    result = await client.call_tool('vps_fetch', {'job_id': job, 'paths': ['work'], 'project': directory})
-                transfer.assert_not_called()
-            self.assert_text_error(result)
-            diagnostic = result.structured_content['error']
-            self.assertIn(job, diagnostic)
-            self.assertIn('5.001 GiB of temporary space', diagnostic)
-            self.assertIn('up to 5 GiB', diagnostic)
-            self.assertIn('Select fewer result paths', diagnostic)
-            self.assertFalse((root / 'output').exists())
+        plans = (
+            ({'files': 1, 'directories': 0, 'disk_bytes': 5 * 1024**3}, 4096, '5.001', 'Select fewer result paths'),
+            ({'disk_bytes': 1024**3}, 1024**2, '40.068', 'Update this worker'),
+        )
+        for budget, block, peak, advice in plans:
+            with self.subTest(advice=advice), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                helper = root / '.local/bin/workspace-budget.py'
+                helper.parent.mkdir(parents=True)
+                helper.touch()
+                job = 'test:' + 'a' * 32
+                with patch.object(mcp_server.Path, 'home', return_value=root), \
+                        patch.object(mcp_server.vps, 'job_target', return_value=({'id': 'test', 'ssh_host': 'test-worker'}, 'a' * 32)), \
+                        patch.object(mcp_server.vps, 'fetch_plan', return_value=budget), \
+                        patch.object(mcp_server.vps.os, 'statvfs', return_value=SimpleNamespace(f_bsize=block)), \
+                        patch.object(mcp_server.subprocess, 'run') as transfer:
+                    async with Client(mcp_server.server) as client:
+                        result = await client.call_tool('vps_fetch', {'job_id': job, 'paths': ['work'], 'project': directory})
+                    transfer.assert_not_called()
+                self.assert_text_error(result)
+                diagnostic = result.structured_content['error']
+                self.assertIn(job, diagnostic)
+                self.assertIn(peak + ' GiB of temporary space', diagnostic)
+                self.assertIn('up to 5 GiB', diagnostic)
+                self.assertIn(advice, diagnostic)
+                self.assertFalse((root / 'output').exists())
 
     async def test_guarded_fetch_refusal_is_actionable_and_does_not_submit_a_job(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -194,7 +199,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
             helper.parent.mkdir(parents=True); helper.touch()
             with patch.object(mcp_server.Path, 'home', return_value=root), \
                     patch.object(mcp_server.vps, 'job_target', return_value=({'id': 'test', 'ssh_host': 'test-worker'}, 'a' * 32)), \
-                    patch.object(mcp_server.vps, 'fetch_plan', return_value={'disk_bytes': 1, 'archive_bytes': 1}), \
+                    patch.object(mcp_server.vps, 'fetch_plan', return_value={'files': 1, 'directories': 0, 'disk_bytes': 1, 'archive_bytes': 1}), \
                     patch.object(mcp_server.subprocess, 'run', return_value=subprocess.CompletedProcess(
                         [], 1, stdout='{"budget_stop":"disk reserve"}',
                         stderr='STOP: prior workspace exists api_key=private-secret-value')), \

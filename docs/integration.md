@@ -141,8 +141,10 @@ Fetch creates `output/task-tmp` in the supplied project. With the canonical
 transfer allowance on legacy workers. Updated workers preview the selected files;
 MCP reserves the measured archive and extraction peak. If that peak exceeds the
 local guard's 5 GiB limit, keep the job and fetch a smaller selection of result
-paths. Sources use the declared remote disk budget, with checks throughout
-reception. Older workers are excluded before submission for sources over 64 MiB.
+paths. Workers that lack result file counts need an update if their fallback
+allowance exceeds the guard. Sources use the declared remote disk budget, with
+checks throughout reception. Older workers are excluded before submission for
+sources over 64 MiB.
 Otherwise fetching requires a new task directory and a 10% disk
 reserve, at least 1 GiB, plus transfer headroom. Stricter local policy applies.
 Existing workspaces are never overwritten.

@@ -293,9 +293,10 @@ def vps_fetch(job_id: str, paths: list[str], project: str, server: str | None = 
     env = os.environ.copy()
     if helper.is_file():
         if temp_gib > 5:
+            advice = ('Select fewer result paths per fetch.' if 'files' in budget
+                      else 'Update this worker to a version that reports result file counts before retrying.')
             raise ToolError(f'Results for {job_ref} need {temp_gib:.3f} GiB of temporary space. '
-                            'The local guard allows up to 5 GiB per fetch. Select fewer result paths '
-                            'per fetch and preserve the original job.')
+                            f'The local guard allows up to 5 GiB per fetch. {advice} Preserve the original job.')
         command = [sys.executable, str(helper), '--temp-gib', str(temp_gib), 'run', str(directory), '--', *args]
         if shutil.which('rtk'):
             command = ['rtk', 'proxy', *command]
