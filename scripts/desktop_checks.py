@@ -127,10 +127,26 @@ def verify_desktops(root, name, workspace, deployment, remote_host, command, exe
             assert hashlib.sha256((private / 'work/desktop.png').read_bytes()).hexdigest() == proof['image_sha256']
             proof['ram_peak_bytes'] = receipt['resources']['ram_peak_bytes']
             proof['ram_reserved_bytes'] = receipt['reservation']['ram_bytes']
-            # Welcome windows and raw logs stay private; never upload account screens.
-            (evidence / ('desktop-' + provider + '.json')).write_text(json.dumps(proof, indent=2))
         execute(name, 'release', json.dumps({'id': ident}).encode() + b'\n')
         archive.unlink()
         if error is not None:
             raise RuntimeError(provider + ' failed; its verified private receipt is preserved in ' + str(private)) from error
+        # A completed CI browser can leave nearly 2 GiB in the shared test home before the next provider starts.
+        command(['docker', 'exec', '--user', '10001:10001', name, 'python3', '-c', '''
+from pathlib import Path
+import shutil,sys
+import desktop_service
+root = Path('/workspace')
+marker = root / '.volume-id'
+assert marker.is_file() and not marker.is_symlink() and marker.read_text().strip() == 'ci-volume'
+closed = desktop_service.status()
+assert closed.get('id') == sys.argv[1] and not closed['active']
+home = root / '.desktops/home'
+assert home.is_dir() and home.resolve() == home
+shutil.rmtree(home)
+assert not home.exists()
+''', ident], timeout=60)
+        proof['ci_profile_removed'] = True
+        # Welcome windows and raw logs stay private; never upload account screens.
+        (evidence / ('desktop-' + provider + '.json')).write_text(json.dumps(proof, indent=2))
         print(provider + ': real program startup, reserved resources, authenticated RFB bridge and clean stop passed', flush=True)
