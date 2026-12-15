@@ -288,9 +288,15 @@ def vps_fetch(job_id: str, paths: list[str], project: str, server: str | None = 
     temp_gib = max(0.025, math.ceil(disk_bytes / 1024 ** 2) / 1024)
     wait = 3700
     helper = Path.home() / '.local/bin/workspace-budget.py'
-    args = [sys.executable, str(ROOT / 'vps.py'), '--server', profile['id'], 'fetch', profile['id']+':'+ident, *paths]
+    job_ref = profile['id'] + ':' + ident
+    args = [sys.executable, str(ROOT / 'vps.py'), '--server', profile['id'], 'fetch', job_ref, *paths]
     env = os.environ.copy()
     if helper.is_file():
+        if temp_gib > 5:
+            advice = ('Select fewer result paths per fetch.' if 'files' in budget
+                      else 'Update this worker to a version that reports result file counts before retrying.')
+            raise ToolError(f'Results for {job_ref} need {temp_gib:.3f} GiB of temporary space. '
+                            f'The local guard allows up to 5 GiB per fetch. {advice} Preserve the original job.')
         command = [sys.executable, str(helper), '--temp-gib', str(temp_gib), 'run', str(directory), '--', *args]
         if shutil.which('rtk'):
             command = ['rtk', 'proxy', *command]
@@ -299,7 +305,7 @@ def vps_fetch(job_id: str, paths: list[str], project: str, server: str | None = 
         if completed.returncode:
             diagnostic = error_journal.record('fetch.guard',
                 (completed.stderr or '')[-4096:] + '\n' + (completed.stdout or '')[-4096:],
-                server=profile['ssh_host'], job_ref=profile['id'] + ':' + ident,
+                server=profile['ssh_host'], job_ref=job_ref,
                 code='exit_' + str(completed.returncode))
             raise ToolError('bounded fetch failed; check the local disk reserve and preserve any previous '
                             'output/task-tmp before retrying this fetch; do not resubmit the job. '
